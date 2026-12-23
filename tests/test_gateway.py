@@ -29,20 +29,40 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
     async def test_admin_only_status_reports_monitoring_disabled(self):
         client = self.make_client()
         command = client.tree.get_commands()[0]
-        response = SimpleNamespace(send_message=AsyncMock())
+        response = SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock())
         interaction = SimpleNamespace(
             guild=object(),
             user=SimpleNamespace(id=24, guild_permissions=SimpleNamespace(manage_guild=True)),
-            response=response,
+            response=response, edit_original_response=AsyncMock(),
         )
         await command.callback(interaction)
-        response.send_message.assert_awaited_once()
-        args, kwargs = response.send_message.await_args
-        self.assertIn("not enabled", args[0])
-        self.assertTrue(kwargs["ephemeral"])
+        response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        interaction.edit_original_response.assert_awaited_once()
+        kwargs = interaction.edit_original_response.await_args.kwargs
+        view = kwargs["view"]
+        self.assertTrue(view.has_components_v2())
+        components = view.to_components()
+        self.assertIn("not enabled", components[0]["content"])
+        self.assertEqual([c["type"] for c in components], [10, 24, 1])
+        self.assertEqual(len(components[1]["items"]), 2)
+        self.assertNotIn("content", kwargs)
+        self.assertEqual(kwargs["allowed_mentions"].to_dict()["parse"], [])
         self.assertIsInstance(kwargs["view"], MyConsentCanaryView)
         self.assertEqual(kwargs["view"].owner_id, 24)
         self.assertEqual([button.label for button in kwargs["view"].children], ["Test My Consent", "Test Private AI"])
+
+    async def test_explicit_component_rejection_keeps_controls(self):
+        client = self.make_client()
+        error = discord.HTTPException(SimpleNamespace(status=400, reason="invalid"), {"code": 50035})
+        interaction = SimpleNamespace(
+            guild=object(), user=SimpleNamespace(id=15, guild_permissions=SimpleNamespace(manage_guild=True)),
+            response=SimpleNamespace(defer=AsyncMock()), edit_original_response=AsyncMock(side_effect=[error, None]),
+        )
+        await client.tree.get_command("watchyo").callback(interaction)
+        result = interaction.edit_original_response.await_args.kwargs
+        self.assertIn("not enabled", result["content"])
+        self.assertFalse(result["view"].has_components_v2())
+        self.assertEqual(len(result["view"].children), 2)
 
     async def test_nonadmin_cannot_read_status(self):
         client = self.make_client()

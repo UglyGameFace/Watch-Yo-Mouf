@@ -33,6 +33,29 @@ class MyConsentCanaryView(discord.ui.View):
         super().__init__(timeout=180)
         self.owner_id = int(owner_id)
 
+    # discord.py 2.7.1 dispatches the original buttons. Only the outbound
+    # representation needs the new non-interactive collapsible (type 24).
+    diagnostics: tuple[str, str, str] | None = None
+
+    def has_components_v2(self) -> bool:
+        return self.diagnostics is not None
+
+    def to_components(self) -> list[dict]:
+        rows = super().to_components()
+        if self.diagnostics is None:
+            return rows
+        decoder, bridge, worker = self.diagnostics
+        return [
+            {"type": 10, "content": "## Watch Yo Mouf\nGateway online • Voice capture **not enabled** here.\nDank Shield owns Discord audio reception."},
+            {"type": 24, "items": [
+                {"label": "Voice readiness", "components": [
+                    {"type": 10, "content": f"**Decoder** · {decoder}\n**Private bridge** · {bridge}\n**Offline speech worker** · {worker}"}]},
+                {"label": "What these tests do", "components": [
+                    {"type": 10, "content": "Consent checks only your existing agreement in the configured voice room. AI tests use a synthetic sentence. Neither starts recording or enforcement. Live DAVE and immediate revocation still need verification."}]},
+            ]},
+            *rows,
+        ]
+
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         permitted = bool(
             interaction.guild is not None
@@ -155,20 +178,24 @@ def create_bot(settings: Settings) -> discord.AutoShardedClient:
         if not interaction.guild or not getattr(interaction.user.guild_permissions, "manage_guild", False):
             await interaction.response.send_message("Manage Server permission is required.", ephemeral=True)
             return
+        await interaction.response.defer(ephemeral=True, thinking=True)
         readiness = probe_voice_stack()
-        private_bridge = await private_bridge_status()
-        prerequisite_label = "ready for live testing" if readiness.ready else "blocked"
-        await interaction.response.send_message(
-            "🛡️ **Watch Yo Mouf**\n"
-            "Gateway: online.\n"
-            f"Voice decoder prerequisites: **{prerequisite_label}** ({readiness.reason}).\n"
-            f"Private Dank Shield bridge: **{private_bridge}**.\n"
-            f"Local offline STT worker: **{bot.voice_worker.state}**.\n"
-            "Voice safety: **not enabled on this bot**. Audio reception stays with Dank Shield; this bot can optionally transcribe authorized private segments.\n"
-            "Read-only consent and synthetic private AI tests are available below. Durable receiver ownership, "
-            "immediate opt-out synchronization and live DAVE validation remain pending.",
-            ephemeral=True,
-            view=MyConsentCanaryView(int(interaction.user.id)),
-        )
+        bridge = await private_bridge_status()
+        state = "ready for live testing" if readiness.ready else "blocked"
+        view = MyConsentCanaryView(int(interaction.user.id))
+        view.diagnostics = (f"{state} ({readiness.reason})", bridge, bot.voice_worker.state)
+        try:
+            await interaction.edit_original_response(view=view, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException as error:
+            # Only an explicit invalid form response guarantees no edit landed.
+            if error.status != 400 or error.code != 50035:
+                raise
+            decoder, bridge, worker = view.diagnostics
+            view.diagnostics = None
+            await interaction.edit_original_response(
+                content=f"**Watch Yo Mouf** · Gateway online\nVoice capture not enabled here. Dank Shield receives audio."
+                f"\nDecoder · {decoder}\nBridge · {bridge}\nWorker · {worker}\nRead-only consent and synthetic AI tests.",
+                view=view, allowed_mentions=discord.AllowedMentions.none(),
+            )
 
     return bot
